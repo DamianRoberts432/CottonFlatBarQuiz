@@ -26,6 +26,8 @@ class QuizProgressTestCase(unittest.TestCase):
         Quiz.app.config["TESTING"] = True
         Quiz.DELETED_SEED_QUESTION_NUMBERS[:] = []
         Quiz.HELP_SETTINGS_PATH = str(Path(TEST_DB_DIR.name) / f"{self._testMethodName}-help.json")
+        Quiz.PLAYER_PRIVATE_PATH = str(Path(TEST_DB_DIR.name) / f"{self._testMethodName}-players.json")
+        Quiz.ARP_TABLE_PATH = str(Path(TEST_DB_DIR.name) / f"{self._testMethodName}-arp")
         Quiz.init_db()
         self.client = Quiz.app.test_client()
 
@@ -35,8 +37,9 @@ class QuizProgressTestCase(unittest.TestCase):
         if self.source_path.exists():
             self.source_path.unlink()
         Quiz.SOURCE_FILE_PATH = Quiz.__file__
-        if os.path.exists(Quiz.HELP_SETTINGS_PATH):
-            os.unlink(Quiz.HELP_SETTINGS_PATH)
+        for path in (Quiz.HELP_SETTINGS_PATH, Quiz.PLAYER_PRIVATE_PATH, Quiz.ARP_TABLE_PATH):
+            if os.path.exists(path):
+                os.unlink(path)
         Quiz.DELETED_SEED_QUESTION_NUMBERS[:] = []
 
     def approved_questions(self):
@@ -457,7 +460,7 @@ class QuizProgressTestCase(unittest.TestCase):
         body = response.get_data(as_text=True)
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("<td>admin20</td><td>20</td><td>1</td><td>0</td><td>0/20</td>", body)
+        self.assertIn("<td>admin20</td><td>ADMIN20</td><td>20</td><td>1</td><td>0</td><td>0/20</td>", body)
 
     def test_dopewars_new_game_initializes_starting_stats(self):
         self.set_dopewars_pin()
@@ -820,6 +823,48 @@ class QuizProgressTestCase(unittest.TestCase):
             self.assertIsNone(conn.execute("SELECT 1 FROM dopewars_scores WHERE participant_id = ?", (ids["Forgetful"],)).fetchone())
         self.assertNotIn("Forgetful<", admin.get("/admin?tab=players").get_data(as_text=True))
         self.assertIn("/login", old.post("/games/drawing/join").headers["Location"])
+
+    def test_admin_sees_pins_and_sets_new_pin(self):
+        with closing(Quiz.db_conn()) as conn:
+            conn.execute("INSERT INTO participants (pin, name, name_key, created_at, last_seen_at) VALUES ('name:x', 'Old Timer', 'old timer', 'x', 'x')")
+            conn.commit()
+        Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "ab12"})
+        admin = self.make_admin(Quiz.app.test_client())
+        page = admin.get("/admin?tab=players").get_data(as_text=True)
+        self.assertIn("<td>Forgetful</td><td>AB12</td>", page)
+        self.assertIn("<td>Old Timer</td><td><span class='muted'>next sign-in</span></td>", page)
+        self.assertNotIn("AB12", self.db_path.read_bytes().decode("latin-1"))
+        self.assertNotIn("AB12", Quiz.app.test_client().get("/gold-users").get_data(as_text=True))
+
+        with closing(Quiz.db_conn()) as conn:
+            forgetful = conn.execute("SELECT id FROM participants WHERE name = 'Forgetful'").fetchone()["id"]
+        self.client.post(f"/admin/players/{forgetful}/pin", data={"pin": "9999"})
+        admin.post(f"/admin/players/{forgetful}/pin", data={"pin": "12"})
+        self.assertIn("<td>Forgetful</td><td>AB12</td>", admin.get("/admin?tab=players").get_data(as_text=True))
+        admin.post(f"/admin/players/{forgetful}/pin", data={"pin": "new7"})
+        self.assertIn("<td>Forgetful</td><td>NEW7</td>", admin.get("/admin?tab=players").get_data(as_text=True))
+        self.assertIn("PIN doesn&#x27;t match", Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "ab12"}).get_data(as_text=True))
+        self.assertEqual(Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "new7"}).status_code, 302)
+
+        admin.post(f"/admin/players/{forgetful}/delete")
+        self.assertEqual(Quiz.load_player_private()["pins"], {})
+
+    def test_pi_remembers_phones_until_switch_player(self):
+        Path(Quiz.ARP_TABLE_PATH).write_text(
+            "IP address       HW type     Flags       HW address            Mask     Device\n"
+            "192.168.4.23     0x1         0x2         AA:BB:CC:DD:EE:01     *        wlan1\n"
+            "192.168.4.24     0x1         0x0         00:00:00:00:00:00     *        wlan1\n"
+        )
+        phone = {"REMOTE_ADDR": "192.168.4.23"}
+        Quiz.app.test_client().post("/login", data={"name": "Regular", "pin": "5555"}, environ_base=phone)
+        returning = Quiz.app.test_client()
+        self.assertIn("Playing as <strong>Regular</strong>", returning.get("/", environ_base=phone).get_data(as_text=True))
+        self.assertEqual(returning.get("/quiz", environ_base=phone).status_code, 200)
+        self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base={"REMOTE_ADDR": "192.168.4.24"}).get_data(as_text=True))
+        self.assertNotIn("Playing as", Quiz.app.test_client().get("/").get_data(as_text=True))
+
+        returning.get("/logout", environ_base=phone)
+        self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
 
     def test_friend_and_venue_questions_are_added_once(self):
         def keyed(prefix):
