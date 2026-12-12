@@ -888,6 +888,8 @@ class QuizProgressTestCase(unittest.TestCase):
         self.make_admin()
         home = self.client.get("/admin").get_data(as_text=True)
         self.assertIn("Players & Drink Tokens", home)
+        self.assertIn(f"Last updated: {Quiz.CODE_LAST_UPDATED}<", home)
+        self.assertRegex(Quiz.CODE_LAST_UPDATED, r"^[A-Z][a-z]{2} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M")
         self.assertNotIn("Edit</a>", home)
         total = len(self.approved_questions())
         first = self.client.get("/admin?tab=questions").get_data(as_text=True)
