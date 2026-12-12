@@ -15,6 +15,7 @@ import secrets
 import smtplib
 import ssl
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -30,6 +31,22 @@ app.secret_key = os.environ.get(
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("COTTON_FLAT_DB_PATH", os.path.join(BASE_DIR, "quiz.db"))
 SOURCE_FILE_PATH = os.path.abspath(__file__)
+
+
+def code_last_updated():
+    """When the running code was published on GitHub, from git; falls back to when Quiz.py was written."""
+    try:
+        stamp, version = subprocess.run(
+            ["git", "-C", BASE_DIR, "log", "-1", "--format=%ct %h"], capture_output=True, text=True, timeout=5
+        ).stdout.split()
+        when = datetime.fromtimestamp(int(stamp))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        when, version = datetime.fromtimestamp(os.path.getmtime(SOURCE_FILE_PATH)), ""
+    text = f"{when:%b} {when.day}, {when.year} {when.hour % 12 or 12}:{when:%M %p}"
+    return f"{text} (version {version})" if version else text
+
+
+CODE_LAST_UPDATED = code_last_updated()
 ADMIN_PASS = os.environ.get("COTTON_FLAT_ADMIN_PASS", "1346")
 # Alert numbers and the Gmail login live outside the repo (quiz.db is tracked in git).
 HELP_SETTINGS_PATH = os.environ.get(
@@ -2595,7 +2612,8 @@ def admin():
         for key, label in ADMIN_TAB_LABELS.items()
     )
     body = (
-        "<div class='admin-head'><h1>Host Admin</h1><div class='admin-row'>"
+        "<div class='admin-head'><div><h1>Host Admin</h1><p class='muted' style='margin:4px 0 0'>Last updated: "
+        f"{escape(CODE_LAST_UPDATED)}</p></div><div class='admin-row'>"
         "<form method='post' action='/admin/play-as-host'><button class='btn btn-ok small' type='submit'>Play as Host</button></form>"
         "<a class='btn btn-sec small' href='/tv'>TV Screen</a><a class='btn btn-sec small' href='/answers'>Community Answers</a>"
         "<a class='btn btn-sec small' href='/gold-users'>Gold Users</a><a class='btn btn-sec small' href='/'>Menu</a>"
