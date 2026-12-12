@@ -809,7 +809,8 @@ def learn_new_phone_address():
     """iPhones change their address on open Wi-Fi every 2 weeks; a still-signed-in browser teaches the Pi the new one."""
     phone = phone_address(request.remote_addr)
     participant_id = session.get("participant_id")
-    if phone and phone not in load_player_private()["phones"]:
+    phones = load_player_private()["phones"]
+    if phone and phone not in phones and participant_id in phones.values():
         update_player_private(lambda data: data["phones"].setdefault(phone, participant_id))
 
 

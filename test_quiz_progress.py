@@ -888,6 +888,13 @@ class QuizProgressTestCase(unittest.TestCase):
         browser.get("/", environ_base=phone)
         self.assertIn("Someone Else", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
 
+        popup, chrome = Quiz.app.test_client(), Quiz.app.test_client()
+        popup.get("/", environ_base=phone)
+        chrome.get("/", environ_base=phone)
+        popup.get("/logout", environ_base=phone)
+        chrome.get("/", environ_base=phone)
+        self.assertNotIn("aa:bb:cc:dd:ee:02", Quiz.load_player_private()["phones"])
+
     def test_friend_and_venue_questions_are_added_once(self):
         def keyed(prefix):
             return [row for row in self.approved_questions() if (row["seed_key"] or "").startswith(prefix)]
