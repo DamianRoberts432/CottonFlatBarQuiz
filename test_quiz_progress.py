@@ -865,6 +865,8 @@ class QuizProgressTestCase(unittest.TestCase):
         returning = Quiz.app.test_client()
         self.assertIn("Playing as <strong>Regular</strong>", returning.get("/", environ_base=phone).get_data(as_text=True))
         self.assertEqual(returning.get("/quiz", environ_base=phone).status_code, 200)
+        with closing(Quiz.db_conn()) as conn:
+            self.assertEqual(conn.execute("SELECT login_count FROM participants WHERE name = 'Regular'").fetchone()[0], 2)
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base={"REMOTE_ADDR": "192.168.4.24"}).get_data(as_text=True))
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/").get_data(as_text=True))
 

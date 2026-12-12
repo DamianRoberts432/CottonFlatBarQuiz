@@ -809,6 +809,9 @@ def sign_in_known_phone():
         return
     with closing(db_conn()) as conn:
         row = conn.execute("SELECT name FROM participants WHERE id = ? AND name IS NOT NULL", (participant_id,)).fetchone()
+        if row:
+            conn.execute("UPDATE participants SET last_seen_at = ?, login_count = login_count + 1 WHERE id = ?", (now(), participant_id))
+            conn.commit()
     if row:
         session["participant_id"] = participant_id
         session["participant_name"] = row["name"]
