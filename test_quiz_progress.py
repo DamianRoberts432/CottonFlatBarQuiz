@@ -846,6 +846,11 @@ class QuizProgressTestCase(unittest.TestCase):
         self.assertIn("PIN doesn&#x27;t match", Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "ab12"}).get_data(as_text=True))
         self.assertEqual(Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "new7"}).status_code, 302)
 
+        update = lambda data: data["phones"].__setitem__("aa:bb:cc:dd:ee:09", forgetful)
+        Quiz.update_player_private(update)
+        admin.post(f"/admin/players/{forgetful}/pin", data={"pin": "new8"})
+        self.assertEqual(Quiz.load_player_private()["phones"], {})
+
         admin.post(f"/admin/players/{forgetful}/delete")
         self.assertEqual(Quiz.load_player_private()["pins"], {})
 
@@ -860,11 +865,41 @@ class QuizProgressTestCase(unittest.TestCase):
         returning = Quiz.app.test_client()
         self.assertIn("Playing as <strong>Regular</strong>", returning.get("/", environ_base=phone).get_data(as_text=True))
         self.assertEqual(returning.get("/quiz", environ_base=phone).status_code, 200)
+        with closing(Quiz.db_conn()) as conn:
+            self.assertEqual(conn.execute("SELECT login_count FROM participants WHERE name = 'Regular'").fetchone()[0], 1)
+            conn.execute("UPDATE participants SET last_seen_at = '2000-01-01T00:00:00' WHERE name = 'Regular'")
+            conn.commit()
+        Quiz.app.test_client().get("/", environ_base=phone)
+        Quiz.app.test_client().get("/", environ_base=phone)
+        with closing(Quiz.db_conn()) as conn:
+            self.assertEqual(conn.execute("SELECT login_count FROM participants WHERE name = 'Regular'").fetchone()[0], 2)
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base={"REMOTE_ADDR": "192.168.4.24"}).get_data(as_text=True))
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/").get_data(as_text=True))
 
         returning.get("/logout", environ_base=phone)
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
+
+    def test_signed_in_browser_teaches_pi_a_new_phone_address(self):
+        arp = "IP address       HW type     Flags       HW address            Mask     Device\n192.168.4.23     0x1         0x2         {}     *        wlan1\n"
+        Path(Quiz.ARP_TABLE_PATH).write_text(arp.format("aa:bb:cc:dd:ee:01"))
+        phone = {"REMOTE_ADDR": "192.168.4.23"}
+        browser = Quiz.app.test_client()
+        browser.post("/login", data={"name": "Rotator", "pin": "5555"}, environ_base=phone)
+        Path(Quiz.ARP_TABLE_PATH).write_text(arp.format("aa:bb:cc:dd:ee:02"))
+        browser.get("/", environ_base=phone)
+        self.assertEqual(sorted(Quiz.load_player_private()["phones"]), ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"])
+        self.assertIn("Playing as <strong>Rotator</strong>", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
+
+        Quiz.app.test_client().post("/login", data={"name": "Someone Else", "pin": "6666"}, environ_base=phone)
+        browser.get("/", environ_base=phone)
+        self.assertIn("Someone Else", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
+
+        popup, chrome = Quiz.app.test_client(), Quiz.app.test_client()
+        popup.get("/", environ_base=phone)
+        chrome.get("/", environ_base=phone)
+        popup.get("/logout", environ_base=phone)
+        chrome.get("/", environ_base=phone)
+        self.assertNotIn("aa:bb:cc:dd:ee:02", Quiz.load_player_private()["phones"])
 
     def test_friend_and_venue_questions_are_added_once(self):
         def keyed(prefix):

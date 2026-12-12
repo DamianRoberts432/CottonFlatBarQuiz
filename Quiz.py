@@ -1,7 +1,7 @@
 import base64
 from collections import Counter
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 from urllib.parse import quote, urlencode
@@ -668,8 +668,11 @@ def captive_portal():
     if is_quiz_host(request.host):
         if request.path not in CAPTIVE_FREE_PATHS and not request.path.startswith("/tv"):
             signed_in_clients[client] = current
-        if "participant_id" not in session and request.path not in ("/health", "/logout") and not request.path.startswith("/tv"):
-            sign_in_known_phone()
+        if request.path not in ("/health", "/logout") and not request.path.startswith("/tv"):
+            if "participant_id" not in session:
+                sign_in_known_phone()
+            elif not session.get("is_admin"):
+                learn_new_phone_address()
         return None
     reply = CAPTIVE_SUCCESS_REPLIES.get(request.path)
     if reply and client in signed_in_clients:
@@ -802,6 +805,15 @@ def forget_phone():
         update_player_private(lambda data: data["phones"].pop(phone, None))
 
 
+def learn_new_phone_address():
+    """iPhones change their address on open Wi-Fi every 2 weeks; a still-signed-in browser teaches the Pi the new one."""
+    phone = phone_address(request.remote_addr)
+    participant_id = session.get("participant_id")
+    phones = load_player_private()["phones"]
+    if phone and phone not in phones and participant_id in phones.values():
+        update_player_private(lambda data: data["phones"].setdefault(phone, participant_id))
+
+
 def sign_in_known_phone():
     phone = phone_address(request.remote_addr)
     participant_id = load_player_private()["phones"].get(phone) if phone else None
@@ -809,6 +821,13 @@ def sign_in_known_phone():
         return
     with closing(db_conn()) as conn:
         row = conn.execute("SELECT name FROM participants WHERE id = ? AND name IS NOT NULL", (participant_id,)).fetchone()
+        if row:
+            same_visit = (datetime.now() - timedelta(seconds=CAPTIVE_FORGET_SECONDS)).isoformat(timespec="seconds")
+            conn.execute(
+                "UPDATE participants SET login_count = login_count + (last_seen_at < ?), last_seen_at = ? WHERE id = ?",
+                (same_visit, now(), participant_id),
+            )
+            conn.commit()
     if row:
         session["participant_id"] = participant_id
         session["participant_name"] = row["name"]
@@ -2937,7 +2956,11 @@ def admin_set_pin(participant_id):
             ).rowcount
             conn.commit()
         if changed:
-            update_player_private(lambda data: data["pins"].__setitem__(str(participant_id), pin))
+            def change(data):
+                data["pins"][str(participant_id)] = pin
+                data["phones"] = {phone: pid for phone, pid in data["phones"].items() if pid != participant_id}
+
+            update_player_private(change)
     return admin_redirect("players")
 
 
