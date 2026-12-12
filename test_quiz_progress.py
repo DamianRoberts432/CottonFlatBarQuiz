@@ -873,6 +873,21 @@ class QuizProgressTestCase(unittest.TestCase):
         returning.get("/logout", environ_base=phone)
         self.assertNotIn("Playing as", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
 
+    def test_signed_in_browser_teaches_pi_a_new_phone_address(self):
+        arp = "IP address       HW type     Flags       HW address            Mask     Device\n192.168.4.23     0x1         0x2         {}     *        wlan1\n"
+        Path(Quiz.ARP_TABLE_PATH).write_text(arp.format("aa:bb:cc:dd:ee:01"))
+        phone = {"REMOTE_ADDR": "192.168.4.23"}
+        browser = Quiz.app.test_client()
+        browser.post("/login", data={"name": "Rotator", "pin": "5555"}, environ_base=phone)
+        Path(Quiz.ARP_TABLE_PATH).write_text(arp.format("aa:bb:cc:dd:ee:02"))
+        browser.get("/", environ_base=phone)
+        self.assertEqual(sorted(Quiz.load_player_private()["phones"]), ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"])
+        self.assertIn("Playing as <strong>Rotator</strong>", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
+
+        Quiz.app.test_client().post("/login", data={"name": "Someone Else", "pin": "6666"}, environ_base=phone)
+        browser.get("/", environ_base=phone)
+        self.assertIn("Someone Else", Quiz.app.test_client().get("/", environ_base=phone).get_data(as_text=True))
+
     def test_friend_and_venue_questions_are_added_once(self):
         def keyed(prefix):
             return [row for row in self.approved_questions() if (row["seed_key"] or "").startswith(prefix)]

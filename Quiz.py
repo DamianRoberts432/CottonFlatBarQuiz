@@ -668,8 +668,11 @@ def captive_portal():
     if is_quiz_host(request.host):
         if request.path not in CAPTIVE_FREE_PATHS and not request.path.startswith("/tv"):
             signed_in_clients[client] = current
-        if "participant_id" not in session and request.path not in ("/health", "/logout") and not request.path.startswith("/tv"):
-            sign_in_known_phone()
+        if request.path not in ("/health", "/logout") and not request.path.startswith("/tv"):
+            if "participant_id" not in session:
+                sign_in_known_phone()
+            elif not session.get("is_admin"):
+                learn_new_phone_address()
         return None
     reply = CAPTIVE_SUCCESS_REPLIES.get(request.path)
     if reply and client in signed_in_clients:
@@ -800,6 +803,14 @@ def forget_phone():
     phone = phone_address(request.remote_addr)
     if phone:
         update_player_private(lambda data: data["phones"].pop(phone, None))
+
+
+def learn_new_phone_address():
+    """iPhones change their address on open Wi-Fi every 2 weeks; a still-signed-in browser teaches the Pi the new one."""
+    phone = phone_address(request.remote_addr)
+    participant_id = session.get("participant_id")
+    if phone and phone not in load_player_private()["phones"]:
+        update_player_private(lambda data: data["phones"].setdefault(phone, participant_id))
 
 
 def sign_in_known_phone():
