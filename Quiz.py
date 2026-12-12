@@ -2937,7 +2937,11 @@ def admin_set_pin(participant_id):
             ).rowcount
             conn.commit()
         if changed:
-            update_player_private(lambda data: data["pins"].__setitem__(str(participant_id), pin))
+            def change(data):
+                data["pins"][str(participant_id)] = pin
+                data["phones"] = {phone: pid for phone, pid in data["phones"].items() if pid != participant_id}
+
+            update_player_private(change)
     return admin_redirect("players")
 
 

@@ -846,6 +846,11 @@ class QuizProgressTestCase(unittest.TestCase):
         self.assertIn("PIN doesn&#x27;t match", Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "ab12"}).get_data(as_text=True))
         self.assertEqual(Quiz.app.test_client().post("/login", data={"name": "Forgetful", "pin": "new7"}).status_code, 302)
 
+        update = lambda data: data["phones"].__setitem__("aa:bb:cc:dd:ee:09", forgetful)
+        Quiz.update_player_private(update)
+        admin.post(f"/admin/players/{forgetful}/pin", data={"pin": "new8"})
+        self.assertEqual(Quiz.load_player_private()["phones"], {})
+
         admin.post(f"/admin/players/{forgetful}/delete")
         self.assertEqual(Quiz.load_player_private()["pins"], {})
 
