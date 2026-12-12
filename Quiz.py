@@ -1,7 +1,7 @@
 import base64
 from collections import Counter
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 from urllib.parse import quote, urlencode
@@ -822,7 +822,11 @@ def sign_in_known_phone():
     with closing(db_conn()) as conn:
         row = conn.execute("SELECT name FROM participants WHERE id = ? AND name IS NOT NULL", (participant_id,)).fetchone()
         if row:
-            conn.execute("UPDATE participants SET last_seen_at = ?, login_count = login_count + 1 WHERE id = ?", (now(), participant_id))
+            same_visit = (datetime.now() - timedelta(seconds=CAPTIVE_FORGET_SECONDS)).isoformat(timespec="seconds")
+            conn.execute(
+                "UPDATE participants SET login_count = login_count + (last_seen_at < ?), last_seen_at = ? WHERE id = ?",
+                (same_visit, now(), participant_id),
+            )
             conn.commit()
     if row:
         session["participant_id"] = participant_id
