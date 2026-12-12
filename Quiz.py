@@ -35,6 +35,11 @@ ADMIN_PASS = os.environ.get("COTTON_FLAT_ADMIN_PASS", "1346")
 HELP_SETTINGS_PATH = os.environ.get(
     "COTTON_FLAT_HELP_SETTINGS", os.path.join(os.path.expanduser("~"), ".cotton-flat-quiz-help.json")
 )
+# Readable PINs and remembered phones also stay outside the repo.
+PLAYER_PRIVATE_PATH = os.environ.get(
+    "COTTON_FLAT_PLAYER_PRIVATE", os.path.join(os.path.expanduser("~"), ".cotton-flat-quiz-players.json")
+)
+ARP_TABLE_PATH = "/proc/net/arp"
 FLASK_HOST = os.environ.get("FLASK_HOST", "0.0.0.0")
 FLASK_PORT = int(os.environ.get("FLASK_PORT", "5000"))
 PORTAL_PORT = int(os.environ.get("PORTAL_PORT", "0"))
@@ -646,6 +651,8 @@ def captive_portal():
     if is_quiz_host(request.host):
         if request.path not in CAPTIVE_FREE_PATHS and not request.path.startswith("/tv"):
             signed_in_clients[client] = current
+        if "participant_id" not in session and request.path not in ("/health", "/logout") and not request.path.startswith("/tv"):
+            sign_in_known_phone()
         return None
     reply = CAPTIVE_SUCCESS_REPLIES.get(request.path)
     if reply and client in signed_in_clients:
@@ -724,6 +731,72 @@ def participant_login(conn, name, pin):
     return participant_id, ""
 
 
+player_private_lock = threading.Lock()
+
+
+def load_player_private():
+    try:
+        with open(PLAYER_PRIVATE_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("pins", {})
+    data.setdefault("phones", {})
+    return data
+
+
+def update_player_private(change):
+    with player_private_lock:
+        data = load_player_private()
+        change(data)
+        write_private_json(PLAYER_PRIVATE_PATH, data)
+
+
+def phone_address(client_ip):
+    """The phone's Wi-Fi hardware address, from the Pi's ARP table."""
+    try:
+        with open(ARP_TABLE_PATH, encoding="utf-8") as handle:
+            next(handle, None)
+            for line in handle:
+                fields = line.split()
+                if len(fields) >= 4 and fields[0] == client_ip and fields[3] != "00:00:00:00:00:00":
+                    return fields[3].lower()
+    except OSError:
+        pass
+    return ""
+
+
+def remember_player(participant_id, pin):
+    phone = phone_address(request.remote_addr)
+
+    def change(data):
+        data["pins"][str(participant_id)] = pin
+        if phone:
+            data["phones"][phone] = participant_id
+
+    update_player_private(change)
+
+
+def forget_phone():
+    phone = phone_address(request.remote_addr)
+    if phone:
+        update_player_private(lambda data: data["phones"].pop(phone, None))
+
+
+def sign_in_known_phone():
+    phone = phone_address(request.remote_addr)
+    participant_id = load_player_private()["phones"].get(phone) if phone else None
+    if not participant_id:
+        return
+    with closing(db_conn()) as conn:
+        row = conn.execute("SELECT name FROM participants WHERE id = ? AND name IS NOT NULL", (participant_id,)).fetchone()
+    if row:
+        session["participant_id"] = participant_id
+        session["participant_name"] = row["name"]
+
+
 def logged_in_participant(conn):
     participant_id = session.get("participant_id")
     if participant_id and conn.execute("SELECT 1 FROM participants WHERE id = ?", (participant_id,)).fetchone():
@@ -747,7 +820,7 @@ HELP_BOX = (
 def login_form(next_path, error="", name=""):
     error_html = f"<div class='error'>{escape(error)}</div>" if error else ""
     return (
-        f"{HELP_BOX}<h1>Who's playing?</h1><p class='muted'>Pick a name and a PIN (4+ letters or numbers). Use the same name and PIN next time to keep your quiz progress, drink tokens and high scores. Only your name is ever shown.</p>"
+        f"{HELP_BOX}<h1>Who's playing?</h1><p class='muted'>Pick a name and a PIN (4+ letters or numbers). Use the same name and PIN next time to keep your quiz progress, drink tokens and high scores. This phone stays signed in on the quiz Wi-Fi until you tap switch player. Only your name is shown to other players; staff can look up your PIN if you forget it.</p>"
         f"{error_html}<form method='post' action='{escape(url_for('login'))}'><input type='hidden' name='next' value='{escape(next_path)}'>"
         f"<input name='name' maxlength='{PLAYER_NAME_MAX_LENGTH}' required placeholder='Your name' value='{escape(name)}'>"
         "<input name='pin' type='password' maxlength='20' minlength='4' required pattern='[A-Za-z0-9]+' placeholder='PIN'>"
@@ -1025,6 +1098,7 @@ def login():
             return page("Who's playing?", login_form(next_path, error, name))
         display_name = conn.execute("SELECT name FROM participants WHERE id = ?", (participant_id,)).fetchone()["name"]
         conn.commit()
+    remember_player(participant_id, pin)
     session.pop("dopewars_state", None)
     session["participant_id"] = participant_id
     session["participant_name"] = display_name
@@ -1033,6 +1107,7 @@ def login():
 
 @app.route("/logout")
 def player_logout():
+    forget_phone()
     for key in ("participant_id", "participant_name", "participant_pin", "dopewars_state"):
         session.pop(key, None)
     return redirect(url_for("menu"))
@@ -2042,15 +2117,17 @@ def admin_redirect(tab):
 
 def admin_players_html(conn):
     participants = participant_stats(conn)
+    pins = load_player_private()["pins"]
     if not participants:
         return "<h2>Players & Drink Tokens</h2><p class='muted'>No players yet.</p>"
     body = (
-        "<h2>Players & Drink Tokens</h2><p class='muted'>Redeem a token when a player shows you their screen. Rename fixes rude or duplicate names. Give Tokens adds drink tokens by hand, e.g. when someone forgot their PIN and signed up again. Delete Player removes a name for good.</p>"
-        "<div style='overflow-x:auto'><table class='table'><tr><th>Player</th><th>Answered</th><th>Tokens ready</th><th>Given</th><th>Progress</th><th>Action</th></tr>"
+        "<h2>Players & Drink Tokens</h2><p class='muted'>Redeem a token when a player shows you their screen. Rename fixes rude or duplicate names. Give Tokens adds drink tokens by hand, e.g. when someone signed up again. A PIN shows here after the player's next sign-in; Set New PIN gives them a new one. Delete Player removes a name for good.</p>"
+        "<div style='overflow-x:auto'><table class='table'><tr><th>Player</th><th>PIN</th><th>Answered</th><th>Tokens ready</th><th>Given</th><th>Progress</th><th>Action</th></tr>"
     )
     for participant in participants:
         progress = participant["answered"] % TOKEN_MILESTONE
-        body += f"<tr><td>{escape(participant['name'])}</td><td>{participant['answered']}</td><td>{participant['unredeemed']}</td><td>{participant['redeemed']}</td><td>{progress}/{TOKEN_MILESTONE}</td><td><a class='btn btn-ok small' href='/admin/redeem-token/{participant['id']}'>Redeem</a><form method='post' action='/admin/rename/{participant['id']}' class='admin-row'><input name='name' maxlength='{PLAYER_NAME_MAX_LENGTH}' required placeholder='New name' style='width:auto'><button class='btn btn-warn small'>Rename</button></form><form method='post' action='/admin/players/{participant['id']}/tokens' class='admin-row'><input type='number' name='count' min='1' max='10' value='1' style='width:70px'><button class='btn btn-ok small'>Give Tokens</button></form><form method='post' action='/admin/players/{participant['id']}/delete' onsubmit=\"return confirm('Delete {escape(participant['name'])}? Their tokens, quiz progress and scores are removed too.');\"><button class='btn btn-del small'>Delete Player</button></form></td></tr>"
+        pin = escape(pins.get(str(participant['id']), '')) or "<span class='muted'>next sign-in</span>"
+        body += f"<tr><td>{escape(participant['name'])}</td><td>{pin}</td><td>{participant['answered']}</td><td>{participant['unredeemed']}</td><td>{participant['redeemed']}</td><td>{progress}/{TOKEN_MILESTONE}</td><td><a class='btn btn-ok small' href='/admin/redeem-token/{participant['id']}'>Redeem</a><form method='post' action='/admin/rename/{participant['id']}' class='admin-row'><input name='name' maxlength='{PLAYER_NAME_MAX_LENGTH}' required placeholder='New name' style='width:auto'><button class='btn btn-warn small'>Rename</button></form><form method='post' action='/admin/players/{participant['id']}/pin' class='admin-row'><input name='pin' maxlength='{MAX_PIN_LENGTH}' minlength='{MIN_PIN_LENGTH}' required pattern='[A-Za-z0-9]+' placeholder='New PIN' style='width:110px'><button class='btn btn-warn small'>Set New PIN</button></form><form method='post' action='/admin/players/{participant['id']}/tokens' class='admin-row'><input type='number' name='count' min='1' max='10' value='1' style='width:70px'><button class='btn btn-ok small'>Give Tokens</button></form><form method='post' action='/admin/players/{participant['id']}/delete' onsubmit=\"return confirm('Delete {escape(participant['name'])}? Their tokens, quiz progress and scores are removed too.');\"><button class='btn btn-del small'>Delete Player</button></form></td></tr>"
     return body + "</table></div>"
 
 
@@ -2179,12 +2256,16 @@ def load_help_settings():
     return data
 
 
-def save_help_settings(data):
-    temp_path = HELP_SETTINGS_PATH + ".tmp"
+def write_private_json(path, data):
+    temp_path = path + ".tmp"
     with open(os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
     os.chmod(temp_path, 0o600)
-    os.replace(temp_path, HELP_SETTINGS_PATH)
+    os.replace(temp_path, path)
+
+
+def save_help_settings(data):
+    write_private_json(HELP_SETTINGS_PATH, data)
 
 
 def normalize_phone(value):
@@ -2815,6 +2896,30 @@ def admin_delete_player(participant_id):
         conn.execute("DELETE FROM drawing_players WHERE participant_id = ?", (participant_id,))
         conn.execute("DELETE FROM participants WHERE id = ?", (participant_id,))
         conn.commit()
+
+    def change(data):
+        data["pins"].pop(str(participant_id), None)
+        data["phones"] = {phone: pid for phone, pid in data["phones"].items() if pid != participant_id}
+
+    update_player_private(change)
+    return admin_redirect("players")
+
+
+@app.route("/admin/players/<int:participant_id>/pin", methods=["POST"])
+def admin_set_pin(participant_id):
+    denied = require_admin()
+    if denied:
+        return denied
+    pin = normalize_pin(request.form.get("pin"))
+    if len(pin) >= MIN_PIN_LENGTH:
+        with closing(db_conn()) as conn:
+            changed = conn.execute(
+                "UPDATE participants SET pin_hash = ? WHERE id = ? AND name IS NOT NULL",
+                (generate_password_hash(pin, method=PIN_HASH_METHOD), participant_id),
+            ).rowcount
+            conn.commit()
+        if changed:
+            update_player_private(lambda data: data["pins"].__setitem__(str(participant_id), pin))
     return admin_redirect("players")
 
 
